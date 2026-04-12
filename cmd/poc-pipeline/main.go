@@ -146,16 +146,16 @@ func runFanoutCollect(ctx context.Context, drv driver.Driver, runID, pBase strin
 	if !nodeA.SetRunner(&adapter.SpawnerNode{Driver: drv, Spec: specA(runID, pBase, mount)}) {
 		return fmt.Errorf("SetRunner failed for poc-a")
 	}
-	if !nodeB1.SetRunner(&adapter.SpawnerNode{Driver: drv, Spec: specWorker(1, runID, pBase, mount)}) {
+	if !nodeB1.SetRunner(&adapter.SpawnerNode{Driver: drv, Spec: specWorker(1, runID, pBase, mount), Mutate: producerNodePlacementMutator(pBase)}) {
 		return fmt.Errorf("SetRunner failed for poc-b1")
 	}
-	if !nodeB2.SetRunner(&adapter.SpawnerNode{Driver: drv, Spec: specWorker(2, runID, pBase, mount)}) {
+	if !nodeB2.SetRunner(&adapter.SpawnerNode{Driver: drv, Spec: specWorker(2, runID, pBase, mount), Mutate: producerNodePlacementMutator(pBase)}) {
 		return fmt.Errorf("SetRunner failed for poc-b2")
 	}
-	if !nodeB3.SetRunner(&adapter.SpawnerNode{Driver: drv, Spec: specWorker(3, runID, pBase, mount)}) {
+	if !nodeB3.SetRunner(&adapter.SpawnerNode{Driver: drv, Spec: specWorker(3, runID, pBase, mount), Mutate: producerNodePlacementMutator(pBase)}) {
 		return fmt.Errorf("SetRunner failed for poc-b3")
 	}
-	if !nodeC.SetRunner(&adapter.SpawnerNode{Driver: drv, Spec: specCollect(runID, pBase, mount)}) {
+	if !nodeC.SetRunner(&adapter.SpawnerNode{Driver: drv, Spec: specCollect(runID, pBase, mount), Mutate: producerNodePlacementMutator(pBase)}) {
 		return fmt.Errorf("SetRunner failed for poc-c")
 	}
 
@@ -269,12 +269,16 @@ func specA(runID, pBase string, mount api.Mount) api.RunSpec {
 		fmt.Sprintf("echo 'poc-pipeline seed' > %s/a-output/seed.txt", pBase),
 		fmt.Sprintf("echo 'runId=%s' >> %s/a-output/seed.txt", runID, pBase),
 		`echo "created_at=$(date -u '+%Y-%m-%dT%H:%M:%SZ')" >> ` + pBase + `/a-output/seed.txt`,
+		fmt.Sprintf(`echo "$NODE_NAME" > %s/a-output/producer-node.txt`, pBase),
 		"echo '[poc-a] directory tree prepared, seed.txt written'",
 	}
 	return api.RunSpec{
-		RunID:     nodeRunID(runID, "a"),
-		ImageRef:  "busybox:1.36",
-		Command:   []string{"sh", "-c", strings.Join(lines, "\n")},
+		RunID:    nodeRunID(runID, "a"),
+		ImageRef: "busybox:1.36",
+		Command:  []string{"sh", "-c", strings.Join(lines, "\n")},
+		EnvFieldRefs: map[string]string{
+			"NODE_NAME": "spec.nodeName",
+		},
 		Labels:    map[string]string{"kueue.x-k8s.io/queue-name": queueName},
 		Mounts:    []api.Mount{mount},
 		Resources: api.Resources{CPU: "100m", Memory: "64Mi"},
@@ -327,5 +331,29 @@ func specCollect(runID, pBase string, mount api.Mount) api.RunSpec {
 		Labels:    map[string]string{"kueue.x-k8s.io/queue-name": queueName},
 		Mounts:    []api.Mount{mount},
 		Resources: api.Resources{CPU: "100m", Memory: "64Mi"},
+	}
+}
+
+func producerNodePlacementMutator(pBase string) func(context.Context, api.RunSpec) (api.RunSpec, error) {
+	return func(_ context.Context, spec api.RunSpec) (api.RunSpec, error) {
+		raw, err := os.ReadFile(pBase + "/a-output/producer-node.txt")
+		if err != nil {
+			return spec, fmt.Errorf("read producer-node.txt: %w", err)
+		}
+		nodeName := strings.TrimSpace(string(raw))
+		if nodeName == "" {
+			return spec, fmt.Errorf("producer-node.txt is empty")
+		}
+		spec.Placement = &api.Placement{
+			NodeSelector: map[string]string{
+				"kubernetes.io/hostname": nodeName,
+			},
+		}
+		if spec.Annotations == nil {
+			spec.Annotations = map[string]string{}
+		}
+		spec.Annotations["poc.seoy.io/placement-source"] = "producer-node-file"
+		spec.Annotations["poc.seoy.io/producer-node"] = nodeName
+		return spec, nil
 	}
 }

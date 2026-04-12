@@ -27,6 +27,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"os/exec"
 	"strings"
 	"time"
 
@@ -146,16 +147,16 @@ func runFanoutCollect(ctx context.Context, drv driver.Driver, runID, pBase strin
 	if !nodeA.SetRunner(&adapter.SpawnerNode{Driver: drv, Spec: specA(runID, pBase, mount)}) {
 		return fmt.Errorf("SetRunner failed for poc-a")
 	}
-	if !nodeB1.SetRunner(&adapter.SpawnerNode{Driver: drv, Spec: specWorker(1, runID, pBase, mount), Mutate: producerNodePlacementMutator(pBase)}) {
+	if !nodeB1.SetRunner(&adapter.SpawnerNode{Driver: drv, Spec: specWorker(1, runID, pBase, mount), Mutate: producerNodePlacementMutator(runID)}) {
 		return fmt.Errorf("SetRunner failed for poc-b1")
 	}
-	if !nodeB2.SetRunner(&adapter.SpawnerNode{Driver: drv, Spec: specWorker(2, runID, pBase, mount), Mutate: producerNodePlacementMutator(pBase)}) {
+	if !nodeB2.SetRunner(&adapter.SpawnerNode{Driver: drv, Spec: specWorker(2, runID, pBase, mount), Mutate: producerNodePlacementMutator(runID)}) {
 		return fmt.Errorf("SetRunner failed for poc-b2")
 	}
-	if !nodeB3.SetRunner(&adapter.SpawnerNode{Driver: drv, Spec: specWorker(3, runID, pBase, mount), Mutate: producerNodePlacementMutator(pBase)}) {
+	if !nodeB3.SetRunner(&adapter.SpawnerNode{Driver: drv, Spec: specWorker(3, runID, pBase, mount), Mutate: producerNodePlacementMutator(runID)}) {
 		return fmt.Errorf("SetRunner failed for poc-b3")
 	}
-	if !nodeC.SetRunner(&adapter.SpawnerNode{Driver: drv, Spec: specCollect(runID, pBase, mount), Mutate: producerNodePlacementMutator(pBase)}) {
+	if !nodeC.SetRunner(&adapter.SpawnerNode{Driver: drv, Spec: specCollect(runID, pBase, mount), Mutate: producerNodePlacementMutator(runID)}) {
 		return fmt.Errorf("SetRunner failed for poc-c")
 	}
 
@@ -334,15 +335,13 @@ func specCollect(runID, pBase string, mount api.Mount) api.RunSpec {
 	}
 }
 
-func producerNodePlacementMutator(pBase string) func(context.Context, api.RunSpec) (api.RunSpec, error) {
+var lookupProducerNode = producerNodeForRun
+
+func producerNodePlacementMutator(runID string) func(context.Context, api.RunSpec) (api.RunSpec, error) {
 	return func(_ context.Context, spec api.RunSpec) (api.RunSpec, error) {
-		raw, err := os.ReadFile(pBase + "/a-output/producer-node.txt")
+		nodeName, err := lookupProducerNode(runID)
 		if err != nil {
-			return spec, fmt.Errorf("read producer-node.txt: %w", err)
-		}
-		nodeName := strings.TrimSpace(string(raw))
-		if nodeName == "" {
-			return spec, fmt.Errorf("producer-node.txt is empty")
+			return spec, err
 		}
 		spec.Placement = &api.Placement{
 			NodeSelector: map[string]string{
@@ -352,8 +351,30 @@ func producerNodePlacementMutator(pBase string) func(context.Context, api.RunSpe
 		if spec.Annotations == nil {
 			spec.Annotations = map[string]string{}
 		}
-		spec.Annotations["poc.seoy.io/placement-source"] = "producer-node-file"
+		spec.Annotations["poc.seoy.io/placement-source"] = "producer-pod-node"
 		spec.Annotations["poc.seoy.io/producer-node"] = nodeName
 		return spec, nil
 	}
+}
+
+func producerNodeForRun(runID string) (string, error) {
+	jobName := nodeRunID(runID, "a")
+	args := []string{
+		"get",
+		"pods",
+		"-n", namespace,
+		"-l", "job-name=" + jobName,
+		"-o", "jsonpath={.items[0].spec.nodeName}",
+	}
+	cmd := exec.Command("kubectl", args...)
+	cmd.Env = os.Environ()
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("lookup producer pod node for %s: %w (%s)", jobName, err, strings.TrimSpace(string(out)))
+	}
+	nodeName := strings.TrimSpace(string(out))
+	if nodeName == "" {
+		return "", fmt.Errorf("lookup producer pod node for %s: empty result", jobName)
+	}
+	return nodeName, nil
 }

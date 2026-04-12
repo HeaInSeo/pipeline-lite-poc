@@ -2,8 +2,6 @@ package main
 
 import (
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -175,17 +173,17 @@ func TestSpecCollect_Paths(t *testing.T) {
 }
 
 func TestProducerNodePlacementMutator(t *testing.T) {
-	tmp := t.TempDir()
-	pBase := filepath.Join(tmp, "run")
-	if err := os.MkdirAll(filepath.Join(pBase, "a-output"), 0o755); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(pBase, "a-output", "producer-node.txt"), []byte("lab-worker-1\n"), 0o644); err != nil {
-		t.Fatalf("write producer-node.txt: %v", err)
+	old := lookupProducerNode
+	t.Cleanup(func() { lookupProducerNode = old })
+	lookupProducerNode = func(runID string) (string, error) {
+		if runID != "testrun" {
+			t.Fatalf("unexpected runID: %s", runID)
+		}
+		return "lab-worker-1", nil
 	}
 
 	spec := api.RunSpec{RunID: "poc-testrun-b1", ImageRef: "busybox:1.36"}
-	got, err := producerNodePlacementMutator(pBase)(nil, spec)
+	got, err := producerNodePlacementMutator("testrun")(nil, spec)
 	if err != nil {
 		t.Fatalf("mutator error: %v", err)
 	}
@@ -195,7 +193,7 @@ func TestProducerNodePlacementMutator(t *testing.T) {
 	if node := got.Placement.NodeSelector["kubernetes.io/hostname"]; node != "lab-worker-1" {
 		t.Fatalf("unexpected nodeSelector: %q", node)
 	}
-	if got.Annotations["poc.seoy.io/placement-source"] != "producer-node-file" {
+	if got.Annotations["poc.seoy.io/placement-source"] != "producer-pod-node" {
 		t.Fatalf("missing placement-source annotation: %+v", got.Annotations)
 	}
 }
